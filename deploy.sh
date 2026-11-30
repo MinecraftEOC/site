@@ -65,7 +65,7 @@ if pm2 describe "$PM2_NAME" > /dev/null 2>&1; then
     pm2 reload "$PM2_NAME" --update-env
 else
     pm2 start .output/server/index.mjs --name "$PM2_NAME"
-    pm2 save
 fi
+pm2 save
 
 echo "==> Готово"
