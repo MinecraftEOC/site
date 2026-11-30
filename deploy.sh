@@ -29,6 +29,10 @@ export PORT
 
 cd "$APP_DIR"
 
+OUTPUT_DIR="$APP_DIR/.output"
+OUTPUT_ENTRY="$OUTPUT_DIR/server/index.mjs"
+OUTPUT_BACKUP="$APP_DIR/.output.previous"
+
 # Подгружаем .env в окружение шелла, чтобы pm2 передал переменные
 # (DATABASE_URL и т.д.) в спавнимый процесс. Собранный Nitro-бандл
 # (.output/server/index.mjs) сам .env не читает — только явный process.env.
@@ -57,7 +61,32 @@ echo "==> Обновляем симлинки активных скинов"
 bun run skins:link || echo "==> ВНИМАНИЕ: не все симлинки активных скинов созданы, см. вывод выше" >&2
 
 echo "==> Собираем проект"
-bun run build
+rm -rf "$OUTPUT_BACKUP"
+if [ -f "$OUTPUT_ENTRY" ]; then
+    cp -a "$OUTPUT_DIR" "$OUTPUT_BACKUP"
+fi
+
+if ! bun run build; then
+    if [ -f "$OUTPUT_BACKUP/server/index.mjs" ]; then
+        rm -rf "$OUTPUT_DIR"
+        mv "$OUTPUT_BACKUP" "$OUTPUT_DIR"
+        echo "==> Сборка завершилась ошибкой; восстановлен предыдущий .output" >&2
+    fi
+    exit 1
+fi
+
+if [ ! -f "$OUTPUT_ENTRY" ]; then
+    if [ -f "$OUTPUT_BACKUP/server/index.mjs" ]; then
+        rm -rf "$OUTPUT_DIR"
+        mv "$OUTPUT_BACKUP" "$OUTPUT_DIR"
+        echo "==> Сборка не создала $OUTPUT_ENTRY; восстановлен предыдущий .output" >&2
+    else
+        echo "==> Сборка не создала $OUTPUT_ENTRY, запускать приложение нельзя" >&2
+    fi
+    exit 1
+fi
+
+rm -rf "$OUTPUT_BACKUP"
 
 echo "==> Перезапускаем приложение (pm2)"
 # reload — если процесс уже есть; иначе стартуем впервые.
