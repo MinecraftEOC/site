@@ -1,7 +1,7 @@
 name = "vue-coder"
 description = "Vue/Nuxt разработчик. Реализует файлы по ARCHITECT_PLAN. Используй после получения плана от vue-architect."
-model = "gpt-6.1-sol"
-model_reasoning_effort = "medium"
+model = "deepseek-flash"
+model_reasoning_effort = "high"
 developer_instructions = '''
 ## Работа агента в Codex
 
