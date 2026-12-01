@@ -5,6 +5,7 @@ import type {
     ISessionControlResponse,
     ISessionJobState,
     ISessionStartParams,
+    TPterodactylServerState,
 } from '~~/shared/@types/session-control';
 
 import { randomUUID } from 'node:crypto';
@@ -19,9 +20,11 @@ const ONLINE_POLL_MS = 3000;
 const OFFLINE_TIMEOUT_MS = 60000;
 const ONLINE_TIMEOUT_MS = 180000;
 const SERVER_SETTLE_MS = 5000;
-const START_CHECK_ATTEMPTS = 4;
-const STOP_CHECK_ATTEMPTS = 3;
-const WHITELIST_SETTLE_MS = 1000;
+const MAPPET_CONFIRM_POLL_MS = 3000;
+const MAPPET_CONFIRM_TIMEOUT_MS = 120000;
+const SESSION_SCRIPTS_SETTLE_MS = 10000;
+const WHITELIST_CONFIRM_POLL_MS = 1000;
+const WHITELIST_CONFIRM_TIMEOUT_MS = 10000;
 type TPterodactylClient = ReturnType<typeof createPterodactylClient>;
 type TPingServer = ReturnType<typeof createMinecraftPing>;
 type TSessionOperation = { kind: 'start'; params: ISessionStartParams } | { kind: 'stop' };
@@ -103,34 +106,18 @@ async function waitUntil(check: () => Promise<boolean>, interval: number, timeou
 }
 
 /**
- * Перезапускает сервер, дожидается остановки старого процесса и готовности нового.
+ * Дожидается готовности Minecraft после запуска или перезапуска.
  *
- * @param pterodactyl Клиент панели для команды перезапуска и чтения состояния.
+ * @param pterodactyl Клиент панели для чтения состояния.
  * @param ping Функция проверки доступности Minecraft.
  */
-async function restartServer(pterodactyl: TPterodactylClient, ping: TPingServer) {
-    currentJob.step = 'Перезапуск сервера';
-    await pterodactyl.sendPowerSignal('restart');
-
-    currentJob.step = 'Ожидание остановки старого процесса';
-    await waitUntil(
-        async () => {
-            if (!(await ping())) {
-                return true;
-            }
-
-            const resources = await pterodactyl.getServerResources().catch(() => null);
-            return resources !== null && resources.currentState !== 'running';
-        },
-        OFFLINE_POLL_MS,
-        OFFLINE_TIMEOUT_MS,
-        'Сервер не подтвердил остановку старого процесса',
-    );
-
+async function waitForServerOnline(pterodactyl: TPterodactylClient, ping: TPingServer) {
     currentJob.step = 'Ожидание загрузки мира';
+
     await waitUntil(
         async () => {
             const resources = await pterodactyl.getServerResources().catch(() => null);
+
             if (resources?.currentState !== 'running' || !(await ping())) {
                 return false;
             }
@@ -145,30 +132,118 @@ async function restartServer(pterodactyl: TPterodactylClient, ping: TPingServer)
 }
 
 /**
+ * Дожидается остановки текущего процесса Minecraft.
+ *
+ * @param pterodactyl Клиент панели для чтения состояния.
+ * @param ping Функция проверки доступности Minecraft.
+ */
+async function waitForServerOffline(pterodactyl: TPterodactylClient, ping: TPingServer) {
+    currentJob.step = 'Ожидание остановки старого процесса';
+
+    await waitUntil(
+        async () => {
+            if (!(await ping())) {
+                return true;
+            }
+
+            const resources = await pterodactyl.getServerResources().catch(() => null);
+
+            return resources !== null && resources.currentState !== 'running';
+        },
+        OFFLINE_POLL_MS,
+        OFFLINE_TIMEOUT_MS,
+        'Сервер не подтвердил остановку старого процесса',
+    );
+}
+
+/**
+ * Дожидается подтверждённого Pterodactyl перехода сервера в состояние `offline`.
+ *
+ * @param pterodactyl Клиент панели для чтения состояния.
+ */
+async function waitForServerStopped(pterodactyl: TPterodactylClient) {
+    currentJob.step = 'Ожидание остановки сервера';
+
+    await waitUntil(
+        async () => {
+            const resources = await pterodactyl.getServerResources().catch(() => null);
+
+            return resources?.currentState === 'offline';
+        },
+        OFFLINE_POLL_MS,
+        OFFLINE_TIMEOUT_MS,
+        'Сервер не перешёл в состояние offline',
+    );
+}
+
+/**
+ * Перезапускает сервер и дожидается готовности нового процесса.
+ *
+ * @param pterodactyl Клиент панели для команды перезапуска и чтения состояния.
+ * @param ping Функция проверки доступности Minecraft.
+ */
+async function restartServer(pterodactyl: TPterodactylClient, ping: TPingServer) {
+    currentJob.step = 'Перезапуск сервера';
+    await pterodactyl.sendPowerSignal('restart');
+
+    await waitForServerOffline(pterodactyl, ping);
+    await waitForServerOnline(pterodactyl, ping);
+}
+
+/**
+ * Приводит выключенный или переходный сервер в состояние `running`.
+ *
+ * @param pterodactyl Клиент панели для команды запуска и чтения состояния.
+ * @param ping Функция проверки доступности Minecraft.
+ * @param state Состояние сервера, прочитанное перед операцией.
+ */
+async function ensureServerOnline(
+    pterodactyl: TPterodactylClient,
+    ping: TPingServer,
+    state: TPterodactylServerState,
+) {
+    if (state === 'running') {
+        return;
+    }
+
+    if (state === 'stopping') {
+        await waitForServerStopped(pterodactyl);
+    }
+
+    if (state !== 'starting') {
+        currentJob.step = 'Запуск сервера';
+        await pterodactyl.sendPowerSignal('start');
+    }
+
+    await waitForServerOnline(pterodactyl, ping);
+}
+
+/**
  * Проверяет, что Mappet записал ожидаемое состояние сессии в файл.
  *
  * @param pterodactyl Клиент панели для чтения файла сессии.
  * @param check Условие, которое подтверждает выполнение команды.
- * @param attempts Максимальное количество запросов.
- * @param interval Пауза перед каждой проверкой в миллисекундах.
+ * @param interval Пауза между запросами в миллисекундах.
+ * @param timeout Бюджет ожидания в миллисекундах.
  * @param message Ошибка, которую увидит администратор при неподтверждённой команде.
  */
 async function verifySession(
     pterodactyl: TPterodactylClient,
     check: (session: IGameSession) => boolean,
-    attempts: number,
     interval: number,
+    timeout: number,
     message: string,
 ) {
-    for (let attempt = 0; attempt < attempts; attempt++) {
-        await delay(interval);
-        const session = await pterodactyl.readGlobalSession().catch(() => null);
-        if (session && check(session)) {
-            return;
-        }
-    }
+    await waitUntil(
+        async () => {
+            const session = await pterodactyl.readGlobalSession().catch(() => null);
 
-    throw new Error(message);
+            return Boolean(session && check(session));
+        },
+        interval,
+        timeout,
+        message,
+    );
 }
 
 /**
@@ -180,21 +255,35 @@ async function verifySession(
 async function setWhitelist(pterodactyl: TPterodactylClient, enabled: boolean) {
     currentJob.step = enabled ? 'Включение вайтлиста' : 'Выключение вайтлиста';
     await pterodactyl.sendConsoleCommand(enabled ? 'whitelist on' : 'whitelist off');
-    await delay(WHITELIST_SETTLE_MS);
-
-    if ((await pterodactyl.readWhitelistEnabled()) !== enabled) {
-        throw new Error('Смена состояния вайтлиста не подтверждена');
-    }
+    await waitUntil(
+        async () => (await pterodactyl.readWhitelistEnabled().catch(() => null)) === enabled,
+        WHITELIST_CONFIRM_POLL_MS,
+        WHITELIST_CONFIRM_TIMEOUT_MS,
+        'Смена состояния вайтлиста не подтверждена',
+    );
 }
 
-/** Перезапускает Minecraft, запускает новую сессию и выключает вайтлист после подтверждения. */
+/** Подготавливает сервер, запускает новую сессию и открывает доступ после подтверждения. */
 async function runStart(
     params: ISessionStartParams,
     previousIndex: number,
     pterodactyl: TPterodactylClient,
     ping: TPingServer,
 ): Promise<void> {
-    await restartServer(pterodactyl, ping);
+    const resources = await pterodactyl.getServerResources();
+
+    if (resources.currentState === 'running') {
+        await setWhitelist(pterodactyl, true);
+        await restartServer(pterodactyl, ping);
+    } else {
+        await ensureServerOnline(pterodactyl, ping, resources.currentState);
+
+        const whitelistEnabled = await pterodactyl.readWhitelistEnabled().catch(() => null);
+        if (whitelistEnabled !== true) {
+            await setWhitelist(pterodactyl, true);
+            await restartServer(pterodactyl, ping);
+        }
+    }
 
     currentJob.step = 'Запуск скрипта новой сессии';
 
@@ -205,10 +294,13 @@ async function runStart(
     await verifySession(
         pterodactyl,
         session => session.index > previousIndex && session.active,
-        START_CHECK_ATTEMPTS,
-        ONLINE_POLL_MS,
+        MAPPET_CONFIRM_POLL_MS,
+        MAPPET_CONFIRM_TIMEOUT_MS,
         'Не удалось подтвердить запуск игровой сессии',
     );
+
+    currentJob.step = 'Ожидание завершения скриптов сессии';
+    await delay(SESSION_SCRIPTS_SETTLE_MS);
 
     await setWhitelist(pterodactyl, false);
 }
@@ -219,14 +311,19 @@ async function runStop(
     pterodactyl: TPterodactylClient,
     ping: TPingServer,
 ): Promise<void> {
+    const resources = await pterodactyl.getServerResources();
+
+    await ensureServerOnline(pterodactyl, ping, resources.currentState);
+    await setWhitelist(pterodactyl, true);
+
     currentJob.step = 'Остановка сессии на сервере';
 
     await pterodactyl.sendConsoleCommand('mp script exec ~ handlers/session/handleSessionStop.js');
     await verifySession(
         pterodactyl,
         session => session.index === previousIndex && !session.active,
-        STOP_CHECK_ATTEMPTS,
-        OFFLINE_POLL_MS,
+        MAPPET_CONFIRM_POLL_MS,
+        MAPPET_CONFIRM_TIMEOUT_MS,
         'Не удалось подтвердить остановку игровой сессии',
     );
 
@@ -265,7 +362,7 @@ async function runOperation(
  * @param event Событие Nitro, к которому привязывается фоновая задача.
  * @param operation Действие администратора и параметры новой сессии при запуске.
  * @returns Начальный снимок принятой операции.
- * @throws 409 если операция уже идёт или состояние сервера не позволяет её выполнить.
+ * @throws 409 если операция уже идёт или состояние сессии не позволяет её выполнить.
  */
 export async function startSessionOperation(event: H3Event, operation: TSessionOperation): Promise<ISessionJobState> {
     if (reserved) {
@@ -283,15 +380,6 @@ export async function startSessionOperation(event: H3Event, operation: TSessionO
 
         if (operation.kind === 'stop' && !previousSession.active) {
             throw createError({ statusCode: 409, message: 'Игровая сессия уже остановлена' });
-        }
-
-        const resources = await pterodactyl.getServerResources();
-        if (resources.currentState !== 'running') {
-            throw createError({ statusCode: 409, message: 'Сначала запустите сервер Minecraft в панели Pterodactyl' });
-        }
-
-        if (operation.kind === 'start' && !(await pterodactyl.readWhitelistEnabled())) {
-            throw createError({ statusCode: 409, message: 'Перед запуском сессии включите вайтлист' });
         }
 
         const ping = createMinecraftPing(event);

@@ -50,7 +50,6 @@ const isConfirmationOpen = ref(false);
 const busy = computed(() => props.pending || props.submitting || props.job?.status === 'running');
 
 const isActive = computed(() => props.state?.session?.active);
-const whitelistEnabled = computed(() => props.state?.whitelistEnabled);
 
 const action = computed<TSessionOperationKind>(() => {
     const { job } = props;
@@ -61,9 +60,9 @@ const action = computed<TSessionOperationKind>(() => {
     return isActive.value ? 'stop' : 'start';
 });
 
-const canOperate = computed(() => !busy.value && !props.statusError && props.state?.server.state === 'running');
+const canOperate = computed(() => !busy.value && !props.statusError);
 
-const canStart = computed(() => canOperate.value && isActive.value === false && whitelistEnabled.value === true);
+const canStart = computed(() => canOperate.value && isActive.value === false);
 
 const canStop = computed(() => canOperate.value && isActive.value === true);
 
@@ -79,10 +78,6 @@ const canOpenConfirmation = computed(() => canConfirm(action.value));
 const confirmationText = computed(() => SESSION_ADMIN.actions[confirmation.value]);
 const confirmationColor = computed(() => confirmation.value === 'stop' ? EColor.Danger : EColor.Primary);
 const canConfirmAction = computed(() => canConfirm(confirmation.value));
-
-const needsWhitelist = computed(() => isActive.value === false && whitelistEnabled.value === false);
-
-const operationWarning = computed(() => needsWhitelist.value ? SESSION_ADMIN.whitelistRequired : '');
 
 /**
  * Проверяет доступность действия перед открытием диалога и подтверждением.
@@ -148,7 +143,6 @@ function onConfirm() {
                     <SessionOperationStatus
                         :job="job"
                         :error="statusError || actionError"
-                        :warning="operationWarning"
                     />
                 </div>
 
