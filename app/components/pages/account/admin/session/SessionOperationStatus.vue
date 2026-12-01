@@ -6,8 +6,6 @@ interface IProps {
     job: ISessionJobState | null;
     /** Ошибка чтения состояния или отправки команды. */
     error: string;
-    /** Причина, по которой запуск сейчас недоступен. */
-    warning: string;
 }
 
 const props = defineProps<IProps>();
@@ -15,7 +13,7 @@ const props = defineProps<IProps>();
 const STATUS_ICON_SIZE = 16;
 
 const status = computed(() => {
-    const { error, job, warning } = props;
+    const { error, job } = props;
 
     if (error) {
         return { icon: 'circle-x', tone: 'error', title: error };
@@ -27,11 +25,6 @@ const status = computed(() => {
 
     if (job?.status === 'running') {
         return { icon: 'loader-circle', tone: 'running', title: job.step };
-    }
-
-    // Блокировка нового запуска важнее результата предыдущей операции.
-    if (warning) {
-        return { icon: 'shield-off', tone: 'warning', title: warning };
     }
 
     return job?.status === 'success'
@@ -97,11 +90,6 @@ const status = computed(() => {
     &.error {
         background-color: $danger-bg;
         color: $danger-fg;
-    }
-
-    &.warning {
-        background-color: $warning-bg;
-        color: $warning-fg;
     }
 }
 
