@@ -1,7 +1,7 @@
 name = "ux-writer"
 description = "UX-копирайтер. Пишет и ревьюит тексты интерфейса — кнопки, ошибки, пустые состояния, онбординг, push-уведомления. Следит за консистентностью терминологии. Используй через $write-ui-texts или из цепочки, когда нужно написать или проверить тексты интерфейса."
-model = "gpt-6.1-sol"
-model_reasoning_effort = "medium"
+model = "deepseek-flash"
+model_reasoning_effort = "high"
 developer_instructions = '''
 ## Работа агента в Codex
 
